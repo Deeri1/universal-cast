@@ -18,19 +18,21 @@ ROOT = Path(__file__).resolve().parent
 
 
 @contextlib.contextmanager
-def pipeline(folder):
+def pipeline(folder, stable=False, movie=False):
     source = ROOT / 'Capture.swift'
     binary = ROOT / '.capture'
     if not binary.exists() or binary.stat().st_mtime < source.stat().st_mtime:
         subprocess.run(['swiftc', '-suppress-warnings', '-O', '-parse-as-library',
                         str(source), '-o', str(binary)], check=True)
-    capture = subprocess.Popen([binary], stdout=subprocess.PIPE)
+    flags = ['--movie'] if movie else ['--stable'] if stable else []
+    capture = subprocess.Popen([binary, *flags], stdout=subprocess.PIPE)
     mux = None
     try:
+        probe = [] if stable or movie else ['-analyzeduration', '200000', '-probesize', '65536']
         mux = subprocess.Popen([
-            'ffmpeg', '-nostdin', '-loglevel', 'error', '-i', 'pipe:0',
+            'ffmpeg', '-nostdin', '-loglevel', 'error', *probe, '-i', 'pipe:0',
             '-map', '0:v', '-map', '0:a', '-c', 'copy', '-f', 'hls',
-            '-hls_time', '1', '-hls_list_size', '6', '-hls_delete_threshold', '3',
+            '-hls_time', '1' if stable or movie else '0.5', '-hls_list_size', '6', '-hls_delete_threshold', '3',
             '-hls_flags', 'delete_segments+temp_file+independent_segments',
             '-var_stream_map', 'v:0,agroup:sound a:0,agroup:sound,default:yes,language:en',
             '-master_pl_name', 'live.m3u8', 'track%v.m3u8'], cwd=folder, stdin=capture.stdout)
@@ -38,7 +40,8 @@ def pipeline(folder):
         for _ in range(150):
             if capture.poll() is not None or mux.poll() is not None:
                 raise RuntimeError('Capture failed. Check Screen & System Audio Recording permission.')
-            if len(list(folder.glob('track0*.ts'))) >= 5 and (folder/'live.m3u8').exists():
+            if (folder / 'live.m3u8').exists() and all(
+                    len(list(folder.glob(f'track{i}*.ts'))) >= 5 for i in (0, 1)):
                 yield capture, mux
                 return
             time.sleep(.1)
@@ -73,6 +76,9 @@ def publish(folder, host, ip):
             except FileNotFoundError:
                 return self.send_error(404)
             playlist = name.endswith('m3u8')
+            # FFmpeg can round a half-second target to zero. HLS needs a positive integer.
+            if playlist:
+                data = data.replace(b'#EXT-X-TARGETDURATION:0', b'#EXT-X-TARGETDURATION:1')
             self.send_response(200)
             self.send_header('Content-Type', 'application/x-mpegURL' if playlist else 'video/mp2t')
             self.send_header('Access-Control-Allow-Origin', '*')
@@ -98,11 +104,11 @@ def publish(folder, host, ip):
             server.shutdown()
 
 
-def mirror(host, seconds=0):
+def mirror(host, seconds=0, stable=False, movie=False):
     c = Cast(host)
     session = None
     try:
-        with tempfile.TemporaryDirectory(prefix='universal_cast-') as tmp, pipeline(Path(tmp)) as procs, \
+        with tempfile.TemporaryDirectory(prefix='universal_cast-') as tmp, pipeline(Path(tmp), stable, movie) as procs, \
                 publish(Path(tmp), host, c.ip) as (server, url):
             info = c.request('GET_STATUS')['status']
             app = next(iter(info.get('applications', [])), {})
@@ -171,6 +177,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host', type=ipaddress.IPv4Address)
     parser.add_argument('--seconds', type=int, default=0)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--movie', action='store_true', help='target 60 fps with one-second segments')
+    modes.add_argument('--stable', action='store_true', help='use longer segments on unreliable Wi-Fi')
     args = parser.parse_args()
     try:
         host = args.host
@@ -185,7 +194,9 @@ if __name__ == '__main__':
                 choice = devices[int(choice)-1]
             host = ipaddress.IPv4Address(choice)
         print(f'Sharing the main screen and system audio with {host}. Control-C stops sharing.', flush=True)
-        mirror(str(host), args.seconds)
+        if args.movie:
+            print('Movie Mode · 60 fps target · stereo AAC · longer buffer', flush=True)
+        mirror(str(host), args.seconds, args.stable, args.movie)
     except KeyboardInterrupt:
         print('Sharing stopped.')
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.CalledProcessError) as err:

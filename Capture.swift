@@ -20,17 +20,20 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, AVAssetWriterDe
     var timer: DispatchSourceTimer?
     var stream: SCStream?
 
-    init(width: Int, height: Int) {
+    let fps: Int32
+
+    init(width: Int, height: Int, fps: Int32, segmentFrames: Int) {
+        self.fps = fps
         video = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: width, AVVideoHeightKey: height,
             AVVideoEncoderSpecificationKey: [
                 kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String: true],
             AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: 2400000,
-                AVVideoMaxKeyFrameIntervalKey: 24,
+                AVVideoAverageBitRateKey: fps == 60 ? 5000000 : 2400000,
+                AVVideoMaxKeyFrameIntervalKey: segmentFrames,
                 AVVideoAllowFrameReorderingKey: false,
-                AVVideoExpectedSourceFrameRateKey: 24,
+                AVVideoExpectedSourceFrameRateKey: Int(fps),
                 AVVideoProfileLevelKey: AVVideoProfileLevelH264MainAutoLevel]
         ])
         frames = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: video,
@@ -40,7 +43,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, AVAssetWriterDe
             AVSampleRateKey: 48000, AVEncoderBitRateKey: 128000])
         super.init()
         writer.outputFileTypeProfile = .mpeg4AppleHLS
-        writer.preferredOutputSegmentInterval = CMTime(seconds: 1, preferredTimescale: 600)
+        writer.preferredOutputSegmentInterval = CMTime(value: Int64(segmentFrames), timescale: fps)
         writer.delegate = self
         for input in [video, audio] {
             input.expectsMediaDataInRealTime = true
@@ -79,12 +82,18 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, AVAssetWriterDe
         writer.startSession(atSourceTime: pts)
         // Keep the live playlist advancing even when the desktop is stationary.
         let clock = DispatchSource.makeTimerSource(queue: queue)
-        clock.schedule(deadline: .now(), repeating: 1.0/24)
+        clock.schedule(deadline: .now(), repeating: 1.0 / Double(fps))
+        let origin = CMClockGetTime(CMClockGetHostTimeClock())
+        var previous: Int64 = -1
         clock.setEventHandler { [self] in
             if writer.status == .failed { fail("Writer: \(String(describing: writer.error))") }
             if let image, video.isReadyForMoreMediaData {
                 let now = CMClockGetTime(CMClockGetHostTimeClock())
-                if !frames.append(image, withPresentationTime: now) {
+                // Quantize to frame boundaries without accumulating timer jitter.
+                let tick = CMTimeConvertScale(now - origin, timescale: fps, method: .default).value
+                guard tick > previous else { return }
+                previous = tick
+                if !frames.append(image, withPresentationTime: origin + CMTime(value: tick, timescale: fps)) {
                     fail("Video: \(String(describing: writer.error))")
                 }
             }
@@ -99,16 +108,19 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, AVAssetWriterDe
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() })
             else { fail("Main screen unavailable") }
+        let movie = CommandLine.arguments.contains("--movie")
+        let fps: Int32 = movie ? 60 : 24
         let config = SCStreamConfiguration()
         let scale = min(1280.0 / Double(display.width), 720.0 / Double(display.height))
         config.width = Int(Double(display.width) * scale / 2) * 2
         config.height = Int(Double(display.height) * scale / 2) * 2
-        config.minimumFrameInterval = CMTime(value: 1, timescale: 24)
+        config.minimumFrameInterval = CMTime(value: 1, timescale: fps)
         config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         config.capturesAudio = true
         config.sampleRate = 48000
         config.channelCount = 2
-        let capture = Capture(width: config.width, height: config.height)
+        let capture = Capture(width: config.width, height: config.height, fps: fps,
+                              segmentFrames: movie || CommandLine.arguments.contains("--stable") ? Int(fps) : 12)
         let stream = SCStream(filter: SCContentFilter(display: display, excludingWindows: []),
                               configuration: config, delegate: capture)
         capture.stream = stream

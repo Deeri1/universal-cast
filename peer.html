@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Universal Cast · WebRTC</title>
+<style>
+body{background:#101820;color:#f4f8fa;font:22px system-ui;margin:0;text-align:center}
+main{max-width:680px;margin:12vh auto;padding:24px}
+h1{font-size:44px;letter-spacing:-1.5px}p{line-height:1.55}
+button{background:#9befcf;border:0;padding:16px 26px;border-radius:12px;font:inherit;cursor:pointer}
+video{width:100vw;height:100vh;object-fit:contain;background:black}
+</style>
+<main><h1>Universal Cast</h1>
+<p id="status">This browser needs JavaScript and WebRTC support.</p>
+<button hidden></button></main>
+<video hidden autoplay playsinline></video>
+<script>
+const sender = '__ROLE__' === 'sender';
+const label = document.querySelector('#status'), button = document.querySelector('button');
+const video = document.querySelector('video');
+let peer, stream, timer, stopped = false;
+function action(title, click) {
+  button.textContent = title; button.onclick = click; button.hidden = false;
+}
+function post(value) {
+  return fetch('signal', {method:'POST', headers:{'Content-Type':'application/json'},
+                          body:JSON.stringify(value)}).then(r => {if (!r.ok) throw Error('Signaling failed')});
+}
+function eventLog(event) {post({event}).catch(()=>{});}
+function stop(message) {
+  if (stopped) return;
+  stopped = true;
+  clearInterval(timer);
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  if (peer) peer.close();
+  video.hidden = button.hidden = true;
+  document.querySelector('main').hidden = false;
+  label.textContent = message + ' Restart the launcher for a new session.';
+}
+function fail(error) {eventLog('failed'); stop(error.message || 'Connection failed.');}
+async function play() {
+  try {
+    await video.play();
+    document.querySelector('main').hidden = true;
+    video.hidden = false;
+    eventLog('playing');
+  } catch(e) {eventLog('blocked'); action('Play with sound', play); button.focus();}
+}
+async function sendDescription(desc) {
+  await peer.setLocalDescription(desc);
+  if (peer.iceGatheringState !== 'complete') await new Promise(resolve => {
+    peer.onicegatheringstatechange = () => {if (peer.iceGatheringState === 'complete') resolve()};
+    setTimeout(resolve, 4000);
+  });
+  await post(peer.localDescription);
+}
+async function start(test) {
+  button.hidden = true;
+  peer = new RTCPeerConnection({iceServers:[]});
+  peer.oniceconnectionstatechange = () => {
+    if (['failed','closed','disconnected'].includes(peer.iceConnectionState)) stop('Disconnected.');
+    if (['connected','completed'].includes(peer.iceConnectionState)) eventLog('connected');
+  };
+  if (sender) {
+    if (test) {
+      const canvas = document.createElement('canvas');
+      canvas.width=960; canvas.height=540;
+      const ctx=canvas.getContext('2d'), ac=new AudioContext(), out=ac.createMediaStreamDestination();
+      await ac.resume();
+      let previous=-1;
+      function draw() {
+        if (stopped) {ac.close(); return;}
+        const t=ac.currentTime;
+        ctx.fillStyle=t%2<.22?'#27c68d':'#101820'; ctx.fillRect(0,0,960,540);
+        ctx.fillStyle='white'; ctx.font='48px system-ui'; ctx.fillText('Universal Cast   '+t.toFixed(2),165,280);
+        ctx.fillRect((t*300)%920,375,40,40);
+        if (Math.floor(t/2)!==previous) {
+          previous=Math.floor(t/2);
+          const tone=ac.createOscillator(), gain=ac.createGain();
+          gain.gain.value=.04; tone.connect(gain); gain.connect(out); tone.start(); tone.stop(t+.12);
+        }
+        requestAnimationFrame(draw);
+      }
+      draw(); stream=canvas.captureStream(30); stream.addTrack(out.stream.getAudioTracks()[0]);
+    } else {
+      stream=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:30},audio:true});
+    }
+    stream.getTracks().forEach(t=>peer.addTrack(t,stream));
+    stream.getVideoTracks()[0].onended=()=>stop('Sharing ended.');
+    label.textContent=(stream.getAudioTracks().length?'Video and audio':'Video only. No browser audio track')+' · Waiting for TV';
+    action('Stop',()=>stop('Sharing ended.'));
+    await sendDescription(await peer.createOffer());
+  } else {
+    peer.ontrack=e=>{if (!video.srcObject) {video.srcObject=e.streams[0]; play();}};
+    label.textContent='Ready. Start a test or share a tab on your Mac.';
+  }
+  let busy=false;
+  timer=setInterval(async()=>{
+    if (busy || stopped) return;
+    busy=true;
+    try {
+      const res=await fetch('signal',{cache:'no-store'});
+      if (!res.ok) throw Error('Session closed.');
+      const remote=await res.json();
+      if (remote && !peer.remoteDescription) {
+        await peer.setRemoteDescription(remote);
+        if (!sender) await sendDescription(await peer.createAnswer());
+        else label.textContent=stream.getAudioTracks().length?'Sending video and audio':'Sending video only';
+      }
+    } catch(e) {fail(e);} finally {busy=false;}
+  },1000);
+}
+if (!window.RTCPeerConnection || !window.fetch) {
+  label.textContent='WebRTC is unavailable in this browser.';
+  if (window.fetch) eventLog('unsupported');
+} else if (sender) {
+  label.textContent='Use a trusted network. Select a Chrome tab and enable tab audio for sound.';
+  action('Share screen or tab',()=>start(false).catch(fail));
+  const test=button.cloneNode(); test.textContent='Test pattern'; test.style.margin='10px';
+  button.after(test); test.onclick=()=>{test.remove(); start(true).catch(fail)};
+  button.addEventListener('click',()=>test.remove());
+} else start(false).catch(fail);
+window.addEventListener('pagehide',()=>stop('Session ended.'));
+</script></html>
