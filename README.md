@@ -6,12 +6,26 @@ Universal Cast is a lightweight macOS prototype for sharing your main screen wit
 
 1. Download the [latest release](https://github.com/Deeri1/universal-cast/releases/latest) and extract the ZIP.
 2. Connect your Mac and receiver to the same network. Check that Python 3.9 or later is available with `python3 --version`.
-3. For mirroring, install the Xcode Command Line Tools with `xcode-select --install` and FFmpeg with `brew install ffmpeg` if you use Homebrew. No Python packages are needed.
-4. Open **Mirror Screen.command** for live sharing or **Universal Cast.command** for local files. The first mirror session compiles the Swift helper locally.
+3. For mirroring, install the Xcode Command Line Tools with `xcode-select --install` for the initial Swift build. Native Cast requires Google Chrome in Applications. Standard and Movie modes also need FFmpeg (Homebrew users can run `brew install ffmpeg`). No Python packages are needed.
+4. Open **Native Cast.command** for native mirroring, **Mirror Screen.command** for standard sharing or **Universal Cast.command** for local files. The first mirror session compiles the Swift helper locally.
 
 The prototype was tested on an Apple silicon Mac with a Philips TPM181HE. The main mirroring modes use Google Cast. DLNA supports file playback. An experimental WebRTC option works between compatible browsers.
 
-## Mirror your Mac
+## Native Cast · v1.2
+
+1. Double-click **Native Cast.command**. A temporary Chrome window opens for discovery. Leave the Chrome chooser alone and return to Terminal to choose your TV by number.
+2. The window minimizes once the TV connects. Share only on a trusted network. Your entire main display, notifications and system audio are included. The microphone stays off.
+3. Press Control-C in Terminal to stop. This closes the isolated Chrome profile. The launcher also stops capture when Chrome reports a lost route.
+
+Native Cast uses Chrome’s built-in tab mirroring protocol. No browser or extra app is needed on the TV. The Mac capture helper sends H.264 and stereo AAC together to a local tab through an inherited pipe. The tab plays both on one clock and skips forward together if the buffer grows. This avoids FFmpeg, a LAN media server and HLS segment files. Chrome still decodes and re-encodes the stream and uses additional memory. Standard mode is a lighter option for Macs with limited RAM.
+
+Use macOS 13+, Python 3.9+, current Chrome and the Xcode Command Line Tools. Allow local network access for Chrome and Screen & System Audio Recording for the launching app if prompted. The sender uses Chrome’s experimental Cast controls. If discovery or playback fails, close the launcher and use **Mirror Screen.command**. It supports manual IP entry.
+
+Run `python3 native_cast.py --test` for a 24-second timer and beep check without desktop capture. For a timed desktop session use `python3 native_cast.py --name "Living Room" --seconds 30`, substituting your TV’s exact name.
+
+The Philips TPM181HE launched Chrome Mirroring. Both the timer and a separate Mac app’s desktop flash and beep were confirmed in sync by the viewer. End-to-end latency has not been measured. Run `python3 -m unittest discover -s tests` for the offline checks.
+
+## Standard mirroring
 
 Double-click **Mirror Screen.command**. Enter the TV number or its IPv4 address and press Return. Keep the Terminal window open. Press Control-C to stop. If prompted, allow Terminal under System Settings → Privacy & Security → Screen & System Audio Recording, then relaunch Terminal.
 

@@ -1,0 +1,64 @@
+<!doctype html><meta charset="utf-8"><title>Universal Cast</title>
+<style>body{background:#101820;color:white;font:6vw system-ui;margin:0;text-align:center}div{margin-top:24vh}small{font-size:3vw}</style>
+<div>Universal Cast</div><small>Native mirroring test</small>
+<script>
+function check(){
+const ac=new AudioContext(); ac.resume();
+let last=-1;
+function render(){
+ const t=ac.currentTime;
+ document.body.style.background=t%2<.23?'#137b5b':'#101820';
+ document.querySelector('small').textContent='Audio sync test • '+t.toFixed(2);
+ if(Math.floor(t/2)!==last){
+  last=Math.floor(t/2);
+  const o=ac.createOscillator(),g=ac.createGain();
+  g.gain.value=.05;o.connect(g);g.connect(ac.destination);o.start();o.stop(t+.13)
+ }
+ requestAnimationFrame(render)
+}
+render()
+}
+</script>
+<style>video{display:block;width:100vw;height:100vh;object-fit:contain;background:black}</style>
+<script>
+async function desktop() {
+  const video = document.createElement('video');
+  video.disableRemotePlayback = true;
+  document.body.replaceChildren(video);
+  const media = new MediaSource();
+  video.src = URL.createObjectURL(media);
+  await new Promise(resolve => media.addEventListener('sourceopen',resolve,{once:true}));
+  const buffer = media.addSourceBuffer('video/mp4; codecs="avc1.4d401f,mp4a.40.2"');
+  const chunks = [];
+  let started = false, fault = '';
+  buffer.onerror = () => {fault='Invalid capture fragment'};
+  video.onerror = () => {fault=video.error.message};
+  function pump() {
+    if (fault || buffer.updating) return;
+    if (video.buffered.length) {
+      const first=video.buffered.start(0), end=video.buffered.end(video.buffered.length-1);
+      // Seek audio and video together if decoding falls behind.
+      if (!started || end-video.currentTime > .85) {
+        video.currentTime = Math.max(first,end-.28);
+        if (!started) {
+          video.play().catch(e=>{fault=e.message});
+          started=true;
+        }
+      }
+      if (video.currentTime-first>10) {
+        buffer.remove(first,video.currentTime-3);
+        return;
+      }
+    }
+    if (chunks.length) buffer.appendBuffer(chunks.shift());
+  }
+  buffer.onupdateend=pump;
+  return {push(encoded) {
+    if (fault || chunks.length>24) throw Error(fault || 'Decoder stalled');
+    chunks.push(Uint8Array.fromBase64 ? Uint8Array.fromBase64(encoded)
+                                     : Uint8Array.from(atob(encoded), c=>c.charCodeAt(0)));
+    pump();
+    return video.getVideoPlaybackQuality().totalVideoFrames;
+  }};
+}
+</script>

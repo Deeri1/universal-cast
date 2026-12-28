@@ -119,9 +119,19 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, AVAssetWriterDe
         config.capturesAudio = true
         config.sampleRate = 48000
         config.channelCount = 2
+        let args = CommandLine.arguments
+        let senderPID = args.firstIndex(of: "--native").flatMap { index in
+            args.indices.contains(index + 1) ? Int32(args[index + 1]) : nil
+        }
+        let frames = movie || args.contains("--stable") ? Int(fps) : 12
         let capture = Capture(width: config.width, height: config.height, fps: fps,
-                              segmentFrames: movie || CommandLine.arguments.contains("--stable") ? Int(fps) : 12)
-        let stream = SCStream(filter: SCContentFilter(display: display, excludingWindows: []),
+                              segmentFrames: senderPID == nil ? frames : 4)
+        // Omit the dedicated Cast window to avoid a reflection of the desktop.
+        let excluded = content.windows.filter { window in
+            if let pid = senderPID { return window.owningApplication?.processID == pid }
+            return false
+        }
+        let stream = SCStream(filter: SCContentFilter(display: display, excludingWindows: excluded),
                               configuration: config, delegate: capture)
         capture.stream = stream
         try stream.addStreamOutput(capture, type: .screen, sampleHandlerQueue: capture.queue)
