@@ -18,30 +18,38 @@ ROOT = Path(__file__).resolve().parent
 
 
 @contextlib.contextmanager
-def pipeline(folder, stable=False, movie=False):
+def pipeline(folder, stable=False, movie=False, original=False, balanced=False, fps36=False):
     source = ROOT / 'Capture.swift'
     binary = ROOT / '.capture'
     if not binary.exists() or binary.stat().st_mtime < source.stat().st_mtime:
         subprocess.run(['swiftc', '-suppress-warnings', '-O', '-parse-as-library',
                         str(source), '-o', str(binary)], check=True)
-    flags = ['--movie'] if movie else ['--stable'] if stable else []
+    flags = [name for name, enabled in (
+        ('--original', original), ('--balanced', balanced), ('--fps36', fps36),
+        ('--movie', movie), ('--stable', stable),
+    ) if enabled]
+    long_segments = bool(flags)
     capture = subprocess.Popen([binary, *flags], stdout=subprocess.PIPE)
     mux = None
     try:
-        probe = [] if stable or movie else ['-analyzeduration', '200000', '-probesize', '65536']
+        probe = [] if long_segments else ['-analyzeduration', '200000', '-probesize', '65536']
         mux = subprocess.Popen([
             'ffmpeg', '-nostdin', '-loglevel', 'error', *probe, '-i', 'pipe:0',
             '-map', '0:v', '-map', '0:a', '-c', 'copy', '-f', 'hls',
-            '-hls_time', '1' if stable or movie else '0.5', '-hls_list_size', '6', '-hls_delete_threshold', '3',
+            '-hls_time', '1' if long_segments else '0.5', '-hls_list_size', '6', '-hls_delete_threshold', '3',
             '-hls_flags', 'delete_segments+temp_file+independent_segments',
             '-var_stream_map', 'v:0,agroup:sound a:0,agroup:sound,default:yes,language:en',
             '-master_pl_name', 'live.m3u8', 'track%v.m3u8'], cwd=folder, stdin=capture.stdout)
         capture.stdout.close()
+        # Give the receiver a full initial playlist in 36 fps mode.
+        minimum_segments = 6 if fps36 else 5
         for _ in range(150):
             if capture.poll() is not None or mux.poll() is not None:
                 raise RuntimeError('Capture failed. Check Screen & System Audio Recording permission.')
-            if (folder / 'live.m3u8').exists() and all(
-                    len(list(folder.glob(f'track{i}*.ts'))) >= 5 for i in (0, 1)):
+            ready = len(list(folder.glob('track0*.ts'))) >= minimum_segments
+            if not original:
+                ready = ready and len(list(folder.glob('track1*.ts'))) >= minimum_segments
+            if ready and (folder / 'live.m3u8').exists():
                 yield capture, mux
                 return
             time.sleep(.1)
@@ -104,11 +112,11 @@ def publish(folder, host, ip):
             server.shutdown()
 
 
-def mirror(host, seconds=0, stable=False, movie=False):
+def mirror(host, seconds=0, stable=False, movie=False, original=False, balanced=False, fps36=False):
     c = Cast(host)
     session = None
     try:
-        with tempfile.TemporaryDirectory(prefix='universal_cast-') as tmp, pipeline(Path(tmp), stable, movie) as procs, \
+        with tempfile.TemporaryDirectory(prefix='universal_cast-') as tmp, pipeline(Path(tmp), stable, movie, original, balanced, fps36) as procs, \
                 publish(Path(tmp), host, c.ip) as (server, url):
             info = c.request('GET_STATUS')['status']
             app = next(iter(info.get('applications', [])), {})
@@ -178,6 +186,9 @@ if __name__ == '__main__':
     parser.add_argument('--host', type=ipaddress.IPv4Address)
     parser.add_argument('--seconds', type=int, default=0)
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--original', action='store_true', help='v1.0 timing, 24 fps and one-second segments')
+    modes.add_argument('--balanced', action='store_true', help='30 fps with one-second segments and a 2.4 Mbps video target')
+    modes.add_argument('--fps36', action='store_true', help='36 fps at up to 540p with one-second segments and a 2.4 Mbps video target')
     modes.add_argument('--movie', action='store_true', help='target 60 fps with one-second segments')
     modes.add_argument('--stable', action='store_true', help='use longer segments on unreliable Wi-Fi')
     args = parser.parse_args()
@@ -194,9 +205,15 @@ if __name__ == '__main__':
                 choice = devices[int(choice)-1]
             host = ipaddress.IPv4Address(choice)
         print(f'Sharing the main screen and system audio with {host}. Control-C stops sharing.', flush=True)
+        if args.original:
+            print('Original v1.0 · 24 fps · stereo AAC · one-second segments')
+        if args.balanced:
+            print('Balanced · 30 fps target · stereo AAC · one-second segments')
+        if args.fps36:
+            print('36 fps target · up to 540p · stereo AAC · one-second segments')
         if args.movie:
             print('Movie Mode · 60 fps target · stereo AAC · longer buffer', flush=True)
-        mirror(str(host), args.seconds, args.stable, args.movie)
+        mirror(str(host), args.seconds, args.stable, args.movie, args.original, args.balanced, args.fps36)
     except KeyboardInterrupt:
         print('Sharing stopped.')
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.CalledProcessError) as err:

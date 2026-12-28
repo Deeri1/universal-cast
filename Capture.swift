@@ -36,6 +36,8 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, AVAssetWriterDe
                 AVVideoExpectedSourceFrameRateKey: Int(fps),
                 AVVideoProfileLevelKey: AVVideoProfileLevelH264MainAutoLevel]
         ])
+        // Each 36 fps frame spans exactly 2,500 ticks on the MPEG-TS clock.
+        if fps == 36 { video.mediaTimeScale = 90000 }
         frames = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: video,
                                                       sourcePixelBufferAttributes: nil)
         audio = AVAssetWriterInput(mediaType: .audio, outputSettings: [
@@ -83,12 +85,20 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, AVAssetWriterDe
         // Keep the live playlist advancing even when the desktop is stationary.
         let clock = DispatchSource.makeTimerSource(queue: queue)
         clock.schedule(deadline: .now(), repeating: 1.0 / Double(fps))
+        let original = CommandLine.arguments.contains("--original")
         let origin = CMClockGetTime(CMClockGetHostTimeClock())
         var previous: Int64 = -1
         clock.setEventHandler { [self] in
             if writer.status == .failed { fail("Writer: \(String(describing: writer.error))") }
             if let image, video.isReadyForMoreMediaData {
                 let now = CMClockGetTime(CMClockGetHostTimeClock())
+                // v1.0 stamped every timer callback directly with the audio host clock.
+                if original {
+                    if !frames.append(image, withPresentationTime: now) {
+                        fail("Video: \(String(describing: writer.error))")
+                    }
+                    return
+                }
                 // Quantize to frame boundaries without accumulating timer jitter.
                 let tick = CMTimeConvertScale(now - origin, timescale: fps, method: .default).value
                 guard tick > previous else { return }
@@ -109,9 +119,16 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, AVAssetWriterDe
         guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() })
             else { fail("Main screen unavailable") }
         let movie = CommandLine.arguments.contains("--movie")
-        let fps: Int32 = movie ? 60 : 24
+        let balanced = CommandLine.arguments.contains("--balanced")
+        let fps36 = CommandLine.arguments.contains("--fps36")
+        let fps: Int32
+        if movie { fps = 60 }
+        else if fps36 { fps = 36 }
+        else { fps = balanced ? 30 : 24 }
         let config = SCStreamConfiguration()
-        let scale = min(1280.0 / Double(display.width), 720.0 / Double(display.height))
+        // Keep 36 fps within the decoding budget of H.264 Level 3.1 receivers.
+        let scale = min((fps36 ? 960.0 : 1280.0) / Double(display.width),
+                        (fps36 ? 540.0 : 720.0) / Double(display.height))
         config.width = Int(Double(display.width) * scale / 2) * 2
         config.height = Int(Double(display.height) * scale / 2) * 2
         config.minimumFrameInterval = CMTime(value: 1, timescale: fps)
@@ -123,7 +140,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, AVAssetWriterDe
         let senderPID = args.firstIndex(of: "--native").flatMap { index in
             args.indices.contains(index + 1) ? Int32(args[index + 1]) : nil
         }
-        let frames = movie || args.contains("--stable") ? Int(fps) : 12
+        let frames = movie || balanced || fps36 || args.contains("--stable") || args.contains("--original") ? Int(fps) : 12
         let capture = Capture(width: config.width, height: config.height, fps: fps,
                               segmentFrames: senderPID == nil ? frames : 4)
         // Omit the dedicated Cast window to avoid a reflection of the desktop.
